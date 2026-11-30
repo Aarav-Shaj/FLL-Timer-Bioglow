@@ -1,0 +1,347 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FLL Score Entry</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<style>
+  :root { --lime:#C6DE94; --leaf:#70A334; --forest:#2C5535; --yellow:#F0E973; --ink:#111921; --red:#E5383B;
+          --bg:#0C1317; --card:#142027; --line:#26393F; --muted:#93A8A0; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:#fff; font:16px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+  main { max-width:1040px; margin:0 auto; padding:20px 16px 60px; }
+  header { display:flex; align-items:center; gap:18px; flex-wrap:wrap; }
+  header img { height:46px; }
+  h1 { font-size:26px; margin:0; flex:1; }
+  h2 { font-size:13px; letter-spacing:1.5px; text-transform:uppercase; color:var(--lime); margin:0 0 12px; }
+  section { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-top:16px; }
+  [hidden] { display:none !important; }
+  input, textarea, select, button { font:inherit; color:inherit; }
+  input, textarea, select { background:#0C1317; border:1px solid var(--line); border-radius:8px; padding:9px 11px; }
+  input:focus, textarea:focus, select:focus { outline:2px solid var(--leaf); border-color:transparent; }
+  button { background:transparent; border:1px solid var(--line); border-radius:9px; padding:9px 16px; font-weight:700; cursor:pointer; }
+  button.primary { background:var(--leaf); border-color:var(--leaf); }
+  button.danger { color:#FF9A9C; }
+  .row { display:flex; gap:10px; flex-wrap:wrap; align-items:center; }
+  .chip { font-size:13px; font-weight:700; padding:6px 11px; border-radius:99px; border:1px solid var(--line); }
+  .chip.ok { background:var(--forest); border-color:var(--forest); }
+  .chip.warn { background:#5A4A12; border-color:#5A4A12; }
+  .chip.bad { background:#5C1D1F; border-color:#5C1D1F; }
+  .muted { color:var(--muted); font-size:14px; }
+  .scroll { overflow-x:auto; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th { font-size:12px; text-transform:uppercase; letter-spacing:1px; color:var(--muted); text-align:left; padding:6px; }
+  td { padding:5px 6px; border-top:1px solid var(--line); }
+  td input.score { width:96px; text-align:center; font-size:19px; font-weight:700; }
+  td input.name { width:100%; min-width:130px; }
+  input.invalid { outline:2px solid var(--red); }
+  .num { font-weight:800; font-size:18px; }
+  .rank { font-weight:900; color:var(--yellow); width:50px; }
+  .best { font-weight:900; color:var(--lime); font-size:19px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <img src="bioglow_logo.png" alt="BIOGLOW">
+    <h1>Score Entry</h1>
+    <span class="chip" id="relayChip" hidden></span>
+    <span class="chip" id="syncChip" hidden></span>
+  </header>
+
+  <section id="pairing" hidden>
+    <h2>Connect to the scoreboard</h2>
+    <p>Paste the <b>pairing code</b> shown in the FLL Timer app on the Mac (or the whole scorer link).</p>
+    <form class="row" id="pairForm">
+      <input id="codeInput" size="30" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
+      <button class="primary">Connect</button>
+    </form>
+    <p class="muted" id="pairError"></p>
+  </section>
+
+  <div id="app" hidden>
+    <section>
+      <h2>Add teams</h2>
+      <form class="row" id="addForm">
+        <textarea id="addInput" rows="2" cols="46" placeholder="Team numbers, separated by spaces, commas or new lines"></textarea>
+        <button class="primary">Add teams</button>
+      </form>
+      <p class="muted" id="addNote"></p>
+    </section>
+
+    <section>
+      <h2 id="scoresTitle">Scores</h2>
+      <div class="scroll"><table><thead id="thead"></thead><tbody id="tbody"></tbody></table></div>
+      <p class="muted" id="emptyNote">No teams yet. Add the team numbers above.</p>
+      <p class="muted">Type a score and press Enter to move to the next team. Rank = best round; ties use the next best.</p>
+    </section>
+
+    <section>
+      <h2>Display on stream</h2>
+      <div class="row">
+        <label>Style <select id="view"><option value="scroll">Endless scroll</option><option value="table">Simple table</option></select></label>
+        <label>Scroll speed <input type="range" id="speed" min="10" max="160" step="5"></label>
+        <label>Rounds <select id="rounds"></select></label>
+        <label>Title <input id="title" maxlength="60" size="22"></label>
+      </div>
+    </section>
+
+    <section>
+      <h2>Tools</h2>
+      <div class="row">
+        <button id="resend">Resend everything</button>
+        <button id="csv">Download CSV</button>
+        <button id="forget">Change pairing code</button>
+        <button id="clear" class="danger">Remove all teams</button>
+      </div>
+      <p class="muted">Use <b>Resend everything</b> if the scoreboard was started fresh or looks out of date.
+        Scores are saved in this browser and sent through the public relay ntfy.sh, signed with your pairing code.</p>
+    </section>
+  </div>
+</main>
+
+<script src="common.js"></script>
+<script>
+(() => {
+  "use strict";
+  const RELAY = "https://ntfy.sh";
+  const LOCAL = ["127.0.0.1", "localhost"].includes(location.hostname);   // opened from the Mac app itself
+  const $ = id => document.getElementById(id);
+  const norm = c => String(c).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } };
+  const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
+
+  let code = "", topic = "", hmacKey = null;
+  let state = SB.empty(), pending = SB.empty(), source = null, timer = 0, sending = false, retry = 4000;
+
+  // ---------- crypto (matches fll_timer/scores.py) ----------
+  const enc = new TextEncoder();
+  const sha = async s => new Uint8Array(await crypto.subtle.digest("SHA-256", enc.encode(s)));
+  const hex = b => Array.from(new Uint8Array(b), x => x.toString(16).padStart(2, "0")).join("");
+  async function signBody(delta) {
+    const d = JSON.stringify(delta);
+    return JSON.stringify({ d, h: hex(await crypto.subtle.sign("HMAC", hmacKey, enc.encode(d))) });
+  }
+  async function verifyBody(body) {
+    try {
+      const { d, h } = JSON.parse(body);
+      const bytes = new Uint8Array((h.match(/../g) || []).map(x => parseInt(x, 16)));
+      return (await crypto.subtle.verify("HMAC", hmacKey, bytes, enc.encode(d))) ? JSON.parse(d) : null;
+    } catch (_) { return null; }
+  }
+
+  // ---------- state changes ----------
+  const isEmpty = d => !Object.keys(d.cfg).length && !Object.keys(d.teams).length;
+  const stamp = old => Math.max(Date.now(), (old ? old[1] : 0) + 1);     // always newer than what we replace
+  const save = () => { store("sb-state-" + topic, state); store("sb-pending-" + topic, pending); };
+
+  function change(delta) {
+    SB.merge(state, delta); SB.merge(pending, delta); save(); render();
+    chip("syncChip", "warn", "Saving...");
+    clearTimeout(timer); timer = setTimeout(flush, 1500);    // batch quick edits into one message
+  }
+  const setCfg = (k, v) => change({ cfg: { [k]: [v, stamp(state.cfg[k])] }, teams: {} });
+  const teamDelta = (id, part) => ({ cfg: {}, teams: { [id]: part } });
+
+  // ---------- sending ----------
+  function chip(id, kind, text) { const c = $(id); c.hidden = false; c.className = "chip " + kind; c.textContent = text; }
+
+  function split(delta) {                                     // keep every message under the relay's 4 KB limit
+    const out = [];
+    let part = { cfg: delta.cfg, teams: {} };
+    for (const [id, t] of Object.entries(delta.teams)) {
+      part.teams[id] = t;
+      if (JSON.stringify(JSON.stringify(part)).length > 3400 && Object.keys(part.teams).length > 1) {
+        delete part.teams[id]; out.push(part); part = { cfg: {}, teams: { [id]: t } };
+      }
+    }
+    if (!isEmpty(part)) out.push(part);
+    return out;
+  }
+
+  async function flush() {
+    clearTimeout(timer);
+    if (sending || isEmpty(pending) || !hmacKey) return;
+    sending = true;
+    const batch = pending; pending = SB.empty();
+    let error = "";
+    try {
+      for (const part of split(batch)) {
+        const body = await signBody(part);
+        let local = false;
+        if (LOCAL) local = await fetch("/push", { method: "POST", body }).then(r => r.ok).catch(() => false);
+        const res = await fetch(`${RELAY}/${topic}`, { method: "POST", body, signal: AbortSignal.timeout(12000) })
+          .catch(() => null);
+        if (!(res && res.ok) && !local) {
+          error = res && res.status === 429 ? "Relay limit reached" : "Can't reach the relay";
+          if (res && res.status === 429) retry = Math.max(retry, 20000);
+          throw new Error(error);
+        }
+      }
+      retry = 4000;
+      chip("syncChip", "ok", "Sent " + new Date().toLocaleTimeString());
+    } catch (e) {
+      SB.merge(pending, batch);                              // keep it queued; newer edits still win
+      chip("syncChip", "bad", (error || "Not sent") + " - retrying");
+      timer = setTimeout(flush, retry); retry = Math.min(retry * 2, 60000);
+    }
+    sending = false; save();
+    if (!error && !isEmpty(pending)) timer = setTimeout(flush, 1500);
+  }
+
+  // ---------- receiving (other scorer devices, and history after a reload) ----------
+  function listen() {
+    source?.close();
+    source = new EventSource(`${RELAY}/${topic}/sse?since=all`);
+    source.onopen = () => chip("relayChip", "ok", "Internet connected");
+    source.onerror = () => chip("relayChip", "warn", "Reconnecting...");
+    const mine = topic;
+    source.onmessage = async e => {
+      try {
+        const delta = await verifyBody(JSON.parse(e.data).message);
+        if (delta && topic === mine && SB.merge(state, delta)) { save(); render(); }
+      } catch (_) {}
+    };
+  }
+
+  // ---------- rendering ----------
+  let shape = "";
+  const el = (tag, props = {}, ...kids) => { const n = Object.assign(document.createElement(tag), props); n.append(...kids); return n; };
+
+  function render() {
+    const rounds = SB.cfg(state, "rounds");
+    const teams = SB.standings(state);
+    const byNumber = [...teams].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
+    const nextShape = rounds + "|" + byNumber.map(t => t.id).join(",");
+    if (nextShape !== shape) { shape = nextShape; build(byNumber, rounds); }   // rows stay put while typing
+    for (const t of teams) {
+      const tr = $("tbody").querySelector(`tr[data-id="${t.id}"]`);
+      if (!tr) continue;
+      tr.querySelector(".rank").textContent = t.rank ?? "–";
+      tr.querySelector(".best").textContent = t.best ?? "–";
+      const name = tr.querySelector("input.name");
+      if (name !== document.activeElement) name.value = t.name;
+      tr.querySelectorAll("input.score").forEach((inp, i) => {
+        if (inp !== document.activeElement && !inp.classList.contains("invalid")) inp.value = t.scores[i] ?? "";
+      });
+    }
+    for (const k of ["view", "speed", "rounds", "title"]) if ($(k) !== document.activeElement) $(k).value = SB.cfg(state, k);
+    $("emptyNote").hidden = teams.length > 0;
+    $("scoresTitle").textContent = `Scores - ${teams.length} team${teams.length === 1 ? "" : "s"}`;
+  }
+
+  function build(teams, rounds) {
+    const heads = ["Rank", "Team", "Name (optional)", ...Array.from({ length: rounds }, (_, i) => "Round " + (i + 1)), "Best", ""];
+    $("thead").replaceChildren(el("tr", {}, ...heads.map(h => el("th", { textContent: h }))));
+    $("tbody").replaceChildren(...teams.map(t => {
+      const name = el("input", { className: "name", maxLength: 40 });
+      name.onchange = () => change(teamDelta(t.id, { n: [name.value.trim(), stamp(state.teams[t.id].n)] }));
+      const scores = Array.from({ length: rounds }, (_, i) => {
+        const inp = el("input", { className: "score", inputMode: "numeric", autocomplete: "off" });
+        inp.setAttribute("aria-label", `Team ${t.id} round ${i + 1}`);
+        inp.dataset.round = i;
+        inp.onchange = () => {
+          const raw = inp.value.trim();
+          const ok = raw === "" || (/^\d{1,4}$/.test(raw));
+          inp.classList.toggle("invalid", !ok);
+          if (ok) change(teamDelta(t.id, { s: { [i]: [raw === "" ? null : Number(raw), stamp(state.teams[t.id].s[i])] } }));
+        };
+        inp.onkeydown = e => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          const column = [...$("tbody").querySelectorAll(`input.score[data-round="${i}"]`)];
+          const next = column[column.indexOf(inp) + (e.shiftKey ? -1 : 1)];
+          if (next) { next.focus(); next.select(); } else inp.blur();
+        };
+        inp.onblur = () => setTimeout(render, 0);
+        return inp;
+      });
+      const remove = el("button", { className: "danger", type: "button", textContent: "Remove" });
+      remove.onclick = () => {
+        if (confirm(`Remove team ${t.id} from the scoreboard?`))
+          change(teamDelta(t.id, { d: [1, stamp(state.teams[t.id].d)] }));
+      };
+      const tr = el("tr", {}, el("td", { className: "rank" }), el("td", { className: "num", textContent: t.id }),
+        el("td", {}, name), ...scores.map(s => el("td", {}, s)), el("td", { className: "best" }), el("td", {}, remove));
+      tr.dataset.id = t.id;
+      return tr;
+    }));
+  }
+
+  // ---------- actions ----------
+  $("addForm").onsubmit = e => {
+    e.preventDefault();
+    const ids = [...new Set($("addInput").value.split(/[\s,;#]+/).filter(Boolean))];
+    const good = ids.filter(i => /^[0-9A-Za-z-]{1,10}$/.test(i));
+    const delta = { cfg: {}, teams: {} };
+    for (const id of good) {
+      const old = Object.prototype.hasOwnProperty.call(state.teams, id) ? state.teams[id] : null;
+      if (old && !(old.d && old.d[0] === 1)) continue;                     // already listed
+      delta.teams[id] = { d: [0, stamp(old?.d)] };
+    }
+    const added = Object.keys(delta.teams).length;
+    $("addNote").textContent = `Added ${added}.` + (ids.length - added ? ` Skipped ${ids.length - added} (already listed or not a team number).` : "");
+    if (added) { $("addInput").value = ""; change(delta); }
+  };
+  $("view").onchange = e => setCfg("view", e.target.value);
+  $("speed").onchange = e => setCfg("speed", Number(e.target.value));
+  $("rounds").onchange = e => setCfg("rounds", Number(e.target.value));
+  $("title").onchange = e => setCfg("title", e.target.value.trim() || SB.DEFAULTS.title);
+  for (let i = 1; i <= 8; i++) $("rounds").append(el("option", { value: i, textContent: i }));
+
+  $("resend").onclick = () => { SB.merge(pending, state); save(); flush(); };
+  $("clear").onclick = () => {
+    if (!confirm("Remove ALL teams and their scores from the scoreboard?")) return;
+    const delta = { cfg: {}, teams: {} };
+    for (const t of SB.standings(state)) {
+      const cur = state.teams[t.id];
+      delta.teams[t.id] = { d: [1, stamp(cur.d)], s: Object.fromEntries(Object.keys(cur.s).map(i => [i, [null, stamp(cur.s[i])]])) };
+    }
+    change(delta);
+  };
+  $("csv").onclick = () => {
+    const rounds = SB.cfg(state, "rounds");
+    const cell = v => { let s = String(v ?? ""); if (/^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
+    const lines = [["Rank", "Team", "Name", ...Array.from({ length: rounds }, (_, i) => "Round " + (i + 1)), "Best"],
+      ...SB.standings(state).map(t => [t.rank, t.id, t.name, ...t.scores, t.best])];
+    const a = el("a", { href: URL.createObjectURL(new Blob([lines.map(l => l.map(cell).join(",")).join("\r\n")], { type: "text/csv" })), download: "fll-scores.csv" });
+    a.click();
+  };
+  $("forget").onclick = () => {
+    if (!isEmpty(pending) && !confirm("Some changes haven't been sent yet. Change the code anyway?")) return;
+    try { localStorage.removeItem("sb-code"); } catch (_) {}
+    location.hash = ""; location.reload();
+  };
+
+  // ---------- start-up ----------
+  async function connect(raw) {
+    const clean = norm(raw.includes("code=") ? raw.split("code=")[1] : raw);
+    if (clean.length !== 16) { $("pairError").textContent = "A pairing code has 16 letters and numbers."; return false; }
+    code = clean;
+    topic = "fllsb-" + hex(await sha("fll-topic:" + code)).slice(0, 24);
+    hmacKey = await crypto.subtle.importKey("raw", await sha("fll-key:" + code), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+    store("sb-code", code);
+    state = SB.empty(); pending = SB.empty(); shape = "";
+    SB.merge(state, load("sb-state-" + topic) || SB.empty());
+    SB.merge(pending, load("sb-pending-" + topic) || SB.empty());
+    $("pairing").hidden = true; $("app").hidden = false;
+    render(); listen();
+    if (!isEmpty(pending)) flush(); else chip("syncChip", "ok", "Ready");
+    return true;
+  }
+
+  $("pairForm").onsubmit = e => { e.preventDefault(); connect($("codeInput").value); };
+  addEventListener("online", flush);
+  addEventListener("beforeunload", e => { if (!isEmpty(pending)) e.preventDefault(); });
+
+  (async () => {
+    const fromLink = new URLSearchParams(location.hash.slice(1)).get("code");
+    if (fromLink) history.replaceState(null, "", location.pathname);      // don't leave the code in the address bar
+    const saved = fromLink || load("sb-code");
+    if (!saved || !(await connect(saved))) $("pairing").hidden = false;
+  })();
+})();
+</script>
+</body>
+</html>
