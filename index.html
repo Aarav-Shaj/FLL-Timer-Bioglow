@@ -54,7 +54,7 @@
     <h2>Connect to the scoreboard</h2>
     <p>Paste the <b>pairing code</b> shown in the FLL Timer app on the Mac (or the whole scorer link).</p>
     <form class="row" id="pairForm">
-      <input id="codeInput" size="30" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false">
+      <input id="codeInput" size="12" placeholder="3 characters" autocomplete="off" autocapitalize="none" spellcheck="false">
       <button class="primary">Connect</button>
     </form>
     <p class="muted" id="pairError"></p>
@@ -108,7 +108,7 @@
   const RELAY = "https://ntfy.sh";
   const LOCAL = ["127.0.0.1", "localhost"].includes(location.hostname);   // opened from the Mac app itself
   const $ = id => document.getElementById(id);
-  const norm = c => String(c).toUpperCase().replace(/[^A-Z0-9]/g, "");
+  const norm = c => String(c).toLowerCase().replace(/[^a-z0-9]/g, "");
   const load = k => { try { return JSON.parse(localStorage.getItem(k)); } catch (_) { return null; } };
   const store = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch (_) {} };
 
@@ -317,7 +317,7 @@
   // ---------- start-up ----------
   async function connect(raw) {
     const clean = norm(raw.includes("code=") ? raw.split("code=")[1] : raw);
-    if (clean.length !== 16) { $("pairError").textContent = "A pairing code has 16 letters and numbers."; return false; }
+    if (clean.length !== 3) { $("pairError").textContent = "A pairing code is 3 letters or numbers."; return false; }
     code = clean;
     topic = "fllsb-" + hex(await sha("fll-topic:" + code)).slice(0, 24);
     hmacKey = await crypto.subtle.importKey("raw", await sha("fll-key:" + code), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
