@@ -64,7 +64,7 @@
     <section>
       <h2>Add teams</h2>
       <form class="row" id="addForm">
-        <textarea id="addInput" rows="2" cols="46" placeholder="Team numbers, separated by spaces, commas or new lines"></textarea>
+        <textarea id="addInput" rows="6" cols="46" placeholder="One team per line: 41318 Forever monkeys&#10;Or just numbers: 41318, 41319, 41327"></textarea>
         <button class="primary">Add teams</button>
       </form>
       <p class="muted" id="addNote"></p>
@@ -270,19 +270,38 @@
   }
 
   // ---------- actions ----------
+  // A line is either "number name" or a list of team numbers.
+  function parseTeams(text) {
+    const found = new Map(); let skipped = 0;
+    for (const line of text.split(/\r?\n/).map(l => l.trim()).filter(Boolean)) {
+      const tokens = line.split(/[\s,;#]+/).filter(Boolean);
+      const named = !tokens.every(t => /^\d{1,10}$/.test(t)) &&
+        line.match(/^#?\s*(\d{1,10})(?:\s*[,;:|–—-]\s*|\s+)(.+)$/);
+      if (named) found.set(named[1], named[2].replace(/\s+/g, " ").trim().slice(0, 40));
+      else for (const t of tokens) {
+        if (/^(?=.*\d)[0-9A-Za-z-]{1,10}$/.test(t)) { if (!found.has(t)) found.set(t, ""); }
+        else skipped++;
+      }
+    }
+    return { found, skipped };
+  }
   $("addForm").onsubmit = e => {
     e.preventDefault();
-    const ids = [...new Set($("addInput").value.split(/[\s,;#]+/).filter(Boolean))];
-    const good = ids.filter(i => /^[0-9A-Za-z-]{1,10}$/.test(i));
+    const { found, skipped } = parseTeams($("addInput").value);
     const delta = { cfg: {}, teams: {} };
-    for (const id of good) {
+    let added = 0, renamed = 0, same = 0;
+    for (const [id, name] of found) {
       const old = Object.prototype.hasOwnProperty.call(state.teams, id) ? state.teams[id] : null;
-      if (old && !(old.d && old.d[0] === 1)) continue;                     // already listed
-      delta.teams[id] = { d: [0, stamp(old?.d)] };
+      const listed = old && !(old.d && old.d[0] === 1);
+      const part = {};
+      if (!listed) part.d = [0, stamp(old?.d)];
+      if (name && name !== old?.n?.[0]) part.n = [name, stamp(old?.n)];
+      if (!listed) added++; else if (part.n) renamed++; else { same++; continue; }
+      delta.teams[id] = part;
     }
-    const added = Object.keys(delta.teams).length;
-    $("addNote").textContent = `Added ${added}.` + (ids.length - added ? ` Skipped ${ids.length - added} (already listed or not a team number).` : "");
-    if (added) { $("addInput").value = ""; change(delta); }
+    $("addNote").textContent = `Added ${added}.` + (renamed ? ` Renamed ${renamed}.` : "") +
+      (same ? ` ${same} already listed.` : "") + (skipped ? ` Skipped ${skipped} that had no team number.` : "");
+    if (added || renamed) { $("addInput").value = ""; change(delta); }
   };
   $("view").onchange = e => setCfg("view", e.target.value);
   $("speed").onchange = e => setCfg("speed", Number(e.target.value));
