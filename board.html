@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>FLL Scoreboard</title>
+<style>
+  :root { --lime:#C6DE94; --leaf:#70A334; --forest:#2C5535; --yellow:#F0E973; --ink:#111921; --bg:#0C1317; }
+  html, body { margin:0; height:100%; overflow:hidden; background:var(--bg); cursor:none; }
+  body.transparent { background:transparent; }
+  body { font-family:-apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif; color:#fff; }
+  #stage { position:absolute; width:1920px; height:1080px; transform-origin:0 0; display:flex; flex-direction:column; }
+  header { height:176px; flex:none; display:flex; align-items:center; gap:48px; padding:0 70px; }
+  header img { height:104px; }
+  h1 { margin:0; font-size:76px; font-weight:900; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .grid { display:grid; align-items:center; column-gap:0; padding:0 28px; box-sizing:border-box; }
+  #head { flex:none; height:70px; margin:0 42px; background:var(--lime); color:var(--ink); border-radius:16px;
+          font-size:30px; font-weight:800; text-transform:uppercase; letter-spacing:1px; }
+  .grid > div { text-align:center; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums; }
+  .grid > .team { text-align:left; padding-left:24px; }
+  #view { flex:1; position:relative; overflow:hidden; margin:12px 42px 30px; }
+  #track { position:absolute; left:0; right:0; top:0; will-change:transform; }
+  .row { margin-bottom:8px; background:#142027; border-radius:14px; font-weight:700; }
+  .row:nth-child(even) { background:#1B2C33; }
+  .row .rank { font-weight:900; color:var(--lime); }
+  .row.top .rank { color:var(--yellow); }
+  .row .num { font-weight:900; }
+  .row .tname { font-weight:600; color:#B9C9C2; margin-left:22px; font-size:.72em; }
+  .row .best { background:var(--forest); align-self:stretch; display:flex; align-items:center; justify-content:center;
+               font-weight:900; color:#fff; border-radius:10px; margin:6px 0; }
+  .row .none { color:#51666E; }
+  .gap { height:90px; display:flex; align-items:center; justify-content:center; gap:20px; color:var(--leaf);
+         font-size:26px; font-weight:800; letter-spacing:6px; text-transform:uppercase; }
+  .gap::before, .gap::after { content:""; height:3px; width:360px; background:var(--forest); border-radius:2px; }
+  #setup { position:fixed; inset:0; display:none; flex-direction:column; align-items:center; justify-content:center; gap:14px;
+           padding:24px; background:var(--bg); cursor:auto; text-align:center; font-size:17px; }
+  #setup input { width:min(640px,100%); box-sizing:border-box; padding:12px; border-radius:9px; border:1px solid var(--forest);
+                 background:#142027; color:#fff; font:inherit; }
+  #setup button { padding:11px 22px; border:0; border-radius:9px; background:var(--leaf); color:#fff; font:inherit; font-weight:800; }
+  #empty { position:absolute; inset:0; display:none; align-items:center; justify-content:center; font-size:44px; color:#6E858D; }
+</style>
+</head>
+<body>
+<div id="stage">
+  <header><img src="bioglow_logo.png" alt="BIOGLOW" onerror="this.remove()"><h1 id="title">Rankings</h1></header>
+  <div class="grid" id="head"></div>
+  <div id="view"><div id="track"></div><div id="empty">Waiting for scores</div></div>
+</div>
+<form id="setup">
+  <b>Paste your Google web app link (it ends in /exec)</b>
+  <input id="apiInput" placeholder="https://script.google.com/macros/s/.../exec" autocomplete="off" spellcheck="false">
+  <button>Show scoreboard</button>
+  <span id="setupError">Then copy the address bar into an OBS Browser source (1920 x 1080).</span>
+</form>
+<script src="common.js"></script>
+<script>
+(() => {
+  "use strict";
+  const params = new URLSearchParams(location.search);
+  // only ever read from a Google Apps Script web app
+  const WEB_APP = /^https:\/\/script\.google\.com\/(a\/(macros\/)?[\w.-]+\/)?(macros\/)?s\/[\w-]+\/exec$/;
+  const API = (params.get("api") || "").trim();
+  const CONFIG = {
+    title: (params.get("title") || "Rankings").slice(0, 60),
+    view: params.get("view") === "table" ? "table" : "scroll",
+    speed: Math.max(10, Math.min(200, Number(params.get("speed")) || 40))
+  };
+
+  const $ = id => document.getElementById(id);
+  const stage = $("stage"), head = $("head"), view = $("view"), track = $("track");
+  function fit() {
+    const s = Math.min(innerWidth / 1920, innerHeight / 1080);
+    stage.style.transform = `scale(${s})`;
+    stage.style.left = (innerWidth - 1920 * s) / 2 + "px";
+    stage.style.top = (innerHeight - 1080 * s) / 2 + "px";
+  }
+  addEventListener("resize", fit); fit();
+
+  let state = SB.empty(), mode = "scroll", speed = 40;
+  let block = 0, offset = 0, lastKey = "";
+
+  const el = (cls, text) => { const d = document.createElement("div"); if (cls) d.className = cls; if (text !== undefined) d.textContent = text; return d; };
+  const columns = rounds => `170px minmax(0,1fr) repeat(${rounds}, ${rounds > 5 ? 150 : rounds > 3 ? 180 : 230}px) 230px`;
+
+  function row(t, cols, height) {
+    const r = el("grid row" + (t.rank && t.rank <= 3 ? " top" : ""));
+    r.style.gridTemplateColumns = cols;
+    r.style.height = height + "px";
+    r.style.fontSize = Math.min(46, height * 0.52) + "px";
+    r.append(el("rank", t.rank ?? "–"));
+    const team = el("team");
+    const num = document.createElement("span"); num.className = "num"; num.textContent = t.id; team.append(num);
+    if (t.name) { const n = document.createElement("span"); n.className = "tname"; n.textContent = t.name; team.append(n); }
+    r.append(team);
+    t.scores.forEach(v => r.append(el(v === null ? "none" : "", v ?? "–")));
+    r.append(el("best", t.best ?? "–"));
+    return r;
+  }
+
+  function render() {
+    const rounds = SB.cfg(state, "rounds");
+    mode = SB.cfg(state, "view"); speed = SB.cfg(state, "speed");
+    $("title").textContent = SB.cfg(state, "title");
+    const teams = SB.standings(state);
+    const cols = columns(rounds);
+    head.style.gridTemplateColumns = cols;
+    head.replaceChildren(el("", "Rank"), el("team", "Team"),
+      ...Array.from({ length: rounds }, (_, i) => el("", rounds > 5 ? `R${i + 1}` : `Round ${i + 1}`)), el("", "Best"));
+    $("empty").style.display = teams.length ? "none" : "flex";
+    track.replaceChildren();
+    block = 0;
+    if (!teams.length) return;
+    const H = view.clientHeight;                       // unscaled layout pixels
+    if (mode === "table") {
+      // simple spreadsheet: every team on screen at once, rows shrink to fit
+      let list = teams, perColumn = Math.floor(H / list.length) - 8;
+      const h = Math.max(22, Math.min(92, perColumn));
+      list.forEach(t => track.append(row(t, cols, h)));
+      track.style.transform = "none";
+    } else {
+      const h = 92;
+      const copy = () => {
+        const frag = document.createDocumentFragment();
+        teams.forEach(t => frag.append(row(t, cols, h)));
+        frag.append(el("gap", "BIOGLOW"));
+        return frag;
+      };
+      block = teams.length * (h + 8) + 90;             // height of one full loop
+      const copies = Math.ceil(H / block) + 1;         // enough copies that the loop never shows a hole
+      for (let i = 0; i < copies; i++) track.append(copy());
+      offset %= block;
+      track.style.transform = `translateY(${-offset}px)`;
+    }
+  }
+
+  let previous = performance.now();
+  function frame(now) {
+    const dt = Math.min(0.1, (now - previous) / 1000); previous = now;
+    if (mode === "scroll" && block) {
+      offset = (offset + speed * dt) % block;
+      track.style.transform = `translateY(${-offset}px)`;
+    }
+    requestAnimationFrame(frame);
+  }
+
+  function apply(next) {
+    const key = JSON.stringify(next);
+    if (key === lastKey) return;                       // unchanged: don't rebuild
+    lastKey = key; state = next; render();
+  }
+  function poll() {                                   // one request at a time, every 5 seconds
+    fetch(API, { cache: "no-store", signal: AbortSignal.timeout(20000) })
+      .then(r => r.json())
+      .then(data => {
+        if (data.error) return problem(data.error);
+        $("empty").textContent = "Waiting for scores";
+        apply({ v: 1, teams: data.teams, cfg: {
+          rounds: [data.rounds, 1], title: [CONFIG.title, 1], view: [CONFIG.view, 1], speed: [CONFIG.speed, 1] } });
+      })
+      .then(() => setTimeout(poll, 5000))
+      .catch(() => { problem("Can't read the sheet yet. Check the web app is deployed for Anyone."); setTimeout(poll, 10000); });
+  }
+  function problem(text) { $("empty").textContent = text; }   // only visible while there are no scores
+  render();
+  $("title").textContent = CONFIG.title;
+  requestAnimationFrame(frame);
+  if (WEB_APP.test(API)) poll();
+  else {
+    $("setup").style.display = "flex";
+    if (API) $("setupError").textContent = "That isn't a web app link. It should end in /exec.";
+  }
+  $("setup").onsubmit = e => {
+    e.preventDefault();
+    const next = new URLSearchParams(location.search);
+    next.set("api", $("apiInput").value.trim());
+    location.search = next;
+  };
+})();
+</script>
+</body>
+</html>
