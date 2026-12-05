@@ -36,6 +36,20 @@
   #setup input { width:min(640px,100%); box-sizing:border-box; padding:12px; border-radius:9px; border:1px solid var(--forest);
                  background:#142027; color:#fff; font:inherit; }
   #setup button { padding:11px 22px; border:0; border-radius:9px; background:var(--leaf); color:#fff; font:inherit; font-weight:800; }
+  #gear { position:fixed; right:16px; bottom:16px; display:none; padding:10px 18px; border:0; border-radius:10px;
+          background:var(--leaf); color:#fff; font:800 15px system-ui; cursor:pointer; }
+  body.mouse { cursor:auto; }
+  body.mouse #gear { display:block; }
+  #settings { position:fixed; right:16px; bottom:16px; width:min(340px, calc(100% - 32px)); max-height:calc(100% - 32px); overflow:auto;
+              box-sizing:border-box; display:none; flex-direction:column; gap:12px; padding:18px; border-radius:14px;
+              background:#142027; border:1px solid var(--forest); box-shadow:0 12px 40px #000a; font-size:14px; cursor:auto; }
+  #settings.open { display:flex; }
+  #settings label { display:flex; flex-direction:column; gap:5px; font-weight:700; }
+  #settings input, #settings select { box-sizing:border-box; width:100%; padding:8px; border-radius:8px; border:1px solid var(--forest);
+              background:var(--bg); color:#fff; font:inherit; }
+  #settings button { padding:10px; border-radius:8px; border:1px solid var(--forest); background:transparent; color:#fff;
+              font:700 14px system-ui; cursor:pointer; }
+  #settings button.main { background:var(--leaf); border-color:var(--leaf); }
   #empty { position:absolute; inset:0; display:none; align-items:center; justify-content:center; font-size:44px; color:#6E858D; }
 </style>
 </head>
@@ -51,6 +65,19 @@
   <button>Show scoreboard</button>
   <span id="setupError">Then copy the address bar into an OBS Browser source (1920 x 1080).</span>
 </form>
+<button id="gear" type="button">Settings</button>
+<div id="settings" role="dialog" aria-label="Scoreboard settings">
+  <b>Scoreboard settings</b>
+  <label>Layout <select id="sView"><option value="scroll">Endless scroll</option><option value="table">Just a table</option></select></label>
+  <label><span>Scroll speed: <span id="sSpeedValue"></span></span><input id="sSpeed" type="range" min="10" max="160" step="5"></label>
+  <label>Team size <select id="sSize"><option value="small">Small</option><option value="medium">Medium</option><option value="large">Large</option></select></label>
+  <label>Title <input id="sTitle" maxlength="60"></label>
+  <button type="button" class="main" id="sCopy">Copy OBS link</button>
+  <input id="sLink" readonly aria-label="OBS link">
+  <span>Changes show here right away. To update OBS, paste the copied link into the Browser source.</span>
+  <button type="button" id="sApi">Change web app link</button>
+  <button type="button" id="sClose">Close</button>
+</div>
 <script src="common.js"></script>
 <script>
 (() => {
@@ -62,8 +89,13 @@
   const CONFIG = {
     title: (params.get("title") || "Rankings").slice(0, 60),
     view: params.get("view") === "table" ? "table" : "scroll",
-    speed: Math.max(10, Math.min(200, Number(params.get("speed")) || 40))
+    speed: Math.max(10, Math.min(200, Number(params.get("speed")) || 40)),
+    size: ["small", "medium", "large"].includes(params.get("size")) ? params.get("size") : "medium"
   };
+  const ROW = { small: 60, medium: 74, large: 92 };    // row heights on the 1920x1080 stage
+  const TABLE_MIN = { small: 38, medium: 50, large: 62 };   // table rows never shrink below this
+  const PAGE_SECONDS = 10;
+  let page = 0, latest = null;
 
   const $ = id => document.getElementById(id);
   const stage = $("stage"), head = $("head"), view = $("view"), track = $("track");
@@ -111,13 +143,18 @@
     if (!teams.length) return;
     const H = view.clientHeight;                       // unscaled layout pixels
     if (mode === "table") {
-      // simple spreadsheet: every team on screen at once, rows shrink to fit
-      let list = teams, perColumn = Math.floor(H / list.length) - 8;
-      const h = Math.max(22, Math.min(92, perColumn));
-      list.forEach(t => track.append(row(t, cols, h)));
+      // still table: rows shrink to fit everyone; if that would be unreadable, it flips between pages
+      const h = Math.max(TABLE_MIN[CONFIG.size], Math.min(ROW[CONFIG.size], Math.floor(H / teams.length) - 6));
+      const per = Math.max(1, Math.floor((H + 6) / (h + 6)));
+      const pages = Math.ceil(teams.length / per);
+      page %= pages;
+      teams.slice(page * per, (page + 1) * per).forEach(t => {
+        const r = row(t, cols, h); r.style.marginBottom = "6px"; track.append(r);
+      });
+      if (pages > 1) $("title").textContent += `  (${page + 1}/${pages})`;
       track.style.transform = "none";
     } else {
-      const h = 92;
+      const h = ROW[CONFIG.size];
       const copy = () => {
         const frag = document.createDocumentFragment();
         teams.forEach(t => frag.append(row(t, cols, h)));
@@ -131,6 +168,7 @@
       track.style.transform = `translateY(${-offset}px)`;
     }
   }
+  setInterval(() => { if (mode === "table") { page++; render(); } }, PAGE_SECONDS * 1000);
 
   let previous = performance.now();
   function frame(now) {
@@ -153,12 +191,55 @@
       .then(data => {
         if (data.error) return problem(data.error);
         $("empty").textContent = "Waiting for scores";
-        apply({ v: 1, teams: data.teams, cfg: {
-          rounds: [data.rounds, 1], title: [CONFIG.title, 1], view: [CONFIG.view, 1], speed: [CONFIG.speed, 1] } });
+        latest = data;
+        show();
       })
       .then(() => setTimeout(poll, 5000))
       .catch(() => { problem("Can't read the sheet yet. Check the web app is deployed for Anyone."); setTimeout(poll, 10000); });
   }
+  function show() {                                    // newest sheet data with the current settings
+    const data = latest || { teams: {}, rounds: 3 };
+    apply({ v: 1, teams: data.teams, cfg: {
+      rounds: [data.rounds, 1], title: [CONFIG.title, 1], view: [CONFIG.view, 1], speed: [CONFIG.speed, 1] } });
+  }
+
+  // ---- settings: appear when the mouse moves (or press S); stored in the page address
+  let idle = 0;
+  addEventListener("mousemove", () => {
+    document.body.classList.add("mouse"); clearTimeout(idle);
+    idle = setTimeout(() => document.body.classList.remove("mouse"), 3000);
+  });
+  const panel = $("settings");
+  function openSettings(open) {
+    panel.classList.toggle("open", open);
+    $("sView").value = CONFIG.view; $("sSpeed").value = CONFIG.speed; $("sSize").value = CONFIG.size;
+    $("sTitle").value = CONFIG.title; $("sSpeedValue").textContent = CONFIG.speed;
+    $("sSpeed").disabled = CONFIG.view === "table"; $("sLink").value = location.href; $("sCopy").textContent = "Copy OBS link";
+  }
+  function changed() {
+    CONFIG.view = $("sView").value; CONFIG.speed = Number($("sSpeed").value); CONFIG.size = $("sSize").value;
+    CONFIG.title = $("sTitle").value.trim() || "Rankings";
+    const next = new URLSearchParams(location.search);
+    for (const k of ["view", "speed", "size", "title"]) next.set(k, CONFIG[k]);
+    history.replaceState(null, "", "?" + next);
+    page = 0; lastKey = ""; show();
+    $("sSpeedValue").textContent = CONFIG.speed; $("sSpeed").disabled = CONFIG.view === "table";
+    $("sLink").value = location.href; $("sCopy").textContent = "Copy OBS link";
+  }
+  ["sView", "sSpeed", "sSize", "sTitle"].forEach(id => $(id).addEventListener("input", changed));
+  $("gear").onclick = () => openSettings(true);
+  $("sClose").onclick = () => openSettings(false);
+  $("sCopy").onclick = () => {
+    $("sLink").select();
+    const done = ok => $("sCopy").textContent = ok ? "Copied" : "Press Ctrl+C / Cmd+C to copy";
+    navigator.clipboard ? navigator.clipboard.writeText(location.href).then(() => done(true), () => done(false)) : done(false);
+  };
+  $("sApi").onclick = () => { const next = new URLSearchParams(location.search); next.delete("api"); location.search = next; };
+  addEventListener("keydown", e => {
+    if (e.key === "Escape") openSettings(false);
+    else if (e.key.toLowerCase() === "s" && !/INPUT|SELECT/.test(e.target.tagName)) openSettings(!panel.classList.contains("open"));
+  });
+
   function problem(text) { $("empty").textContent = text; }   // only visible while there are no scores
   render();
   $("title").textContent = CONFIG.title;
